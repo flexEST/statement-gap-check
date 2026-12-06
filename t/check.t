@@ -1,0 +1,50 @@
+use strict;
+use warnings;
+use Test::More;
+use File::Temp qw(tempfile);
+use FindBin;
+use JSON::PP;
+use IPC::Open3;
+use Symbol qw(gensym);
+my $script = "$FindBin::Bin/../statement-gap-check.pl";
+my $head = "source\tstart_month\tend_month\texport_id\n";
+sub run {
+    my ($input,@args) = @_;
+    my $err = gensym;
+    my $child = open3(my $input_fh, my $output_fh, $err, $^X, $script, @args, '-');
+    print {$input_fh} $input;
+    close $input_fh;
+    local $/;
+    my $output = <$output_fh> // '';
+    my $errors = <$err> // '';
+    waitpid($child,0);
+    return ($? >> 8, length($output) ? decode_json($output) : undef, $errors);
+}
+my ($rc,$data,$err) = run($head . "b\t2024-12\t2024-12\tX\na\t2024-12\t2025-02\tX\nb\t2025-01\t2025-02\tY\n");
+is($rc,0,'back-to-back inclusive coverage crosses New Year cleanly');
+is_deeply([map {$_->{source}} @{$data->{sources}}],[qw(a b)],'sources are isolated and ordered');
+is($data->{finding_count},0,'same export ID on distinct sources is valid');
+is($err,'','clean run emits no stderr');
+($rc,$data,$err) = run($head . "a\t2025-03\t2025-05\tA\na\t2025-02\t2025-04\tB\na\t2025-04\t2025-04\tC\na\t2025-04\t2025-04\tC\n", qw(--from 2025-01 --to 2025-07));
+is($rc,1,'findings exit 1');
+my @items = @{$data->{sources}[0]{findings}};
+is_deeply([map {$_->{type}} @items], [qw(out_of_order duplicate_export gap overlap overlap gap)],'arrival and ordered coverage issue types');
+is_deeply([map {[$_->{start_month},$_->{end_month},$_->{coverage}]} @items[2..5]], [
+    ['2025-01','2025-01',0],['2025-03','2025-03',2],['2025-04','2025-04',3],['2025-06','2025-07',0]
+], 'true overlap depth and exact boundary gaps, excluding duplicated row');
+is($items[0]{reference_export_id},'A','late arrival references the highest prior start');
+is($items[1]{original_line},4,'duplicate report points to original physical line');
+($rc,$data,$err) = run($head . "a\t2025-02\t2025-03\tA\n", qw(--from 2025-05 --to 2025-07));
+is_deeply($data->{sources}[0]{findings},[{type=>'gap',start_month=>'2025-05',end_month=>'2025-07',coverage=>0}],'clipped window with entirely absent coverage');
+($rc,$data,$err) = run($head . "a\t2025-02\t2025-03\tA\na\t2025-02\t2025-04\tA\n");
+is($rc,2,'conflicting duplicate ID is malformed input');
+ok(!defined($data) && $err =~ /different interval/, 'invalid run produces no partial JSON');
+($rc,$data,$err) = run($head . "a\t2025-13\t2025-13\tA\n");
+is($rc,2,'invalid month rejected');
+($rc,$data,$err) = run($head . "a\t9999-12\t9999-12\tA\n");
+is($rc,0,'maximum supported calendar date');
+($rc,$data,$err) = run($head . "a\t2025-03\t2025-02\tA\n");
+is($rc,2,'reversed intervals rejected');
+($rc,$data,$err) = run($head, qw(--from 2025-01));
+is($rc,2,'half-defined audit window rejected');
+done_testing;

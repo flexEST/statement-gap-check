@@ -1,0 +1,7 @@
+source	start_month	end_month	export_id
+team-a	2025-04	2025-05	A02
+team-a	2025-01	2025-01	A01
+team-a	2025-05	2025-06	A03
+team-a	2025-05	2025-06	A03
+team-b	2025-01	2025-03	B01
+team-b	2025-04	2025-06	B02
